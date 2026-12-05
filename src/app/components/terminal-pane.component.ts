@@ -88,8 +88,14 @@ export class TerminalPaneComponent implements AfterViewInit, OnDestroy {
    * looking at. A tab you cannot see has nothing to draw.
    */
   @Input() set showing(value: boolean) {
+    const arrived = value && !this.visible;
     this.visible = value;
     this.syncRenderer();
+    // Shown for the first time since the renderer changed, so the measurement
+    // taken under the other one no longer describes this pane.
+    if (arrived) {
+      this.refit();
+    }
   }
   /** Raised when the shell exits, so the tab can close itself. */
   @Output() readonly exited = new EventEmitter<string>();
@@ -110,6 +116,20 @@ export class TerminalPaneComponent implements AfterViewInit, OnDestroy {
   /** The size the shell was last told, so it is not told again for nothing. */
   private toldRows = 0;
   private toldCols = 0;
+  /**
+   * What the pane looked like when it was last measured.
+   *
+   * Measuring is not a free observation: fit() resizes the terminal, and
+   * resizing reflows the buffer. So it is only done when one of the things
+   * that could change the answer has changed.
+   */
+  private fittedWidth = 0;
+  private fittedHeight = 0;
+  private fittedFont = 0;
+  private fittedWith = "";
+  /** How many times a lost GPU context has been asked for again. */
+  private recoveries = 0;
+  private recovering = 0;
 
   async ngAfterViewInit(): Promise<void> {
     const terminal = new Terminal({
@@ -145,6 +165,10 @@ export class TerminalPaneComponent implements AfterViewInit, OnDestroy {
     // where the rows are.
     await nextFrame();
     fit.fit();
+    this.fittedWidth = this.surface.nativeElement.clientWidth;
+    this.fittedHeight = this.surface.nativeElement.clientHeight;
+    this.fittedFont = terminal.options.fontSize ?? 0;
+    this.fittedWith = this.renderer;
 
     terminal.onData((data) => void this.shell.write(this.tab.id, data));
 
@@ -186,6 +210,9 @@ export class TerminalPaneComponent implements AfterViewInit, OnDestroy {
   ngOnDestroy(): void {
     if (this.pendingFit) {
       cancelAnimationFrame(this.pendingFit);
+    }
+    if (this.recovering) {
+      clearTimeout(this.recovering);
     }
     this.observer?.disconnect();
     this.detach?.();
@@ -231,6 +258,7 @@ export class TerminalPaneComponent implements AfterViewInit, OnDestroy {
         this.webgl = webgl;
         this.renderer = "webgl";
         this.rendererError = "";
+        this.recoveries = 0;
         // The new renderer starts with an empty frame. Repaint what is on
         // screen now rather than waiting for the shell to say something,
         // which on an idle tab could be a long time to look at nothing.
@@ -255,11 +283,30 @@ export class TerminalPaneComponent implements AfterViewInit, OnDestroy {
     this.webgl?.dispose();
     this.webgl = null;
     this.renderer = "dom";
-    if (why !== "hidden") {
-      // Worth a record: a lost context is invisible from the outside and is
-      // the kind of thing that only ever gets reported as "it looked wrong".
-      void this.shell.diagnostics({ when: "webgl " + why, tab: this.tab.id });
+    if (why === "hidden") {
+      return;
     }
+    // Worth a record: a lost context is invisible from the outside and is
+    // the kind of thing that only ever gets reported as "it looked wrong".
+    void this.shell.diagnostics({ when: "webgl " + why, tab: this.tab.id });
+
+    // Ask for it again. A context is lost when the machine sleeps or the GPU
+    // resets, and it comes back a moment later; living on the fallback for
+    // the rest of the session is not a small thing, because the fallback
+    // measures a character differently and the next resize would fit the
+    // terminal to a width it was not drawn at.
+    //
+    // A few attempts, not forever: a card that has genuinely gone is not
+    // going to be talked round, and a retry every second until the app closes
+    // is worse than the DOM renderer.
+    if (this.recovering || this.recoveries >= 3) {
+      return;
+    }
+    this.recoveries += 1;
+    this.recovering = window.setTimeout(() => {
+      this.recovering = 0;
+      this.syncRenderer();
+    }, 700);
   }
 
   refit(): void {
@@ -272,7 +319,28 @@ export class TerminalPaneComponent implements AfterViewInit, OnDestroy {
     });
   }
 
-  private fitNow(): void {
+  /**
+   * Measure, but only when the answer can have changed.
+   *
+   * The two renderers do not agree about how wide a character is, and not by
+   * a little: in the same 1920px pane the GPU one fits 211 columns and the
+   * DOM one 197. Panes are hidden rather than unmounted, so a background pane
+   * is laid out at full size on the DOM renderer, and before this guard it
+   * re-fitted on every window resize - taking the terminal to 197 columns,
+   * and back to 211 the moment it was brought forward.
+   *
+   * Each of those is a reflow of a buffer whose size never actually changed.
+   * A shell survives that; a full-screen program does not. Its rows are
+   * padded to the width it was told, so rejoining and re-splitting them a
+   * dozen columns out strands the first characters of each line at the end of
+   * the line above - which is exactly the screen that comes back after the
+   * machine has slept, because a sleep takes the GPU context away and drops
+   * the pane you are looking at onto the DOM renderer.
+   *
+   * So: only the pane on screen measures itself, and only when its size, its
+   * text size or its renderer has moved.
+   */
+  private fitNow(force = false): void {
     const terminal = this.terminal;
     if (!terminal || !this.fit) {
       return;
@@ -283,6 +351,33 @@ export class TerminalPaneComponent implements AfterViewInit, OnDestroy {
     if (!element.clientWidth || !element.clientHeight) {
       return;
     }
+    // A pane nobody is looking at has nothing to draw, and would be measuring
+    // with the renderer it is not using. The first fit is the exception: a
+    // shell has to be started at some size, and the pane's own is a better
+    // guess than xterm's 80x24.
+    if (!this.visible && this.fittedWith) {
+      return;
+    }
+    // Only one direction counts. Gaining the GPU renderer means the
+    // measurement taken under the DOM one is now wrong by a dozen columns and
+    // has to be redone. Losing it does not: a context goes away when the
+    // machine sleeps and comes back a moment later, and re-fitting in that
+    // moment is the reflow this whole guard exists to prevent.
+    const gainedRenderer = this.renderer === "webgl" && this.fittedWith !== "webgl";
+    const font = terminal.options.fontSize ?? 0;
+    if (
+      !force &&
+      !gainedRenderer &&
+      element.clientWidth === this.fittedWidth &&
+      element.clientHeight === this.fittedHeight &&
+      font === this.fittedFont
+    ) {
+      return;
+    }
+    this.fittedWidth = element.clientWidth;
+    this.fittedHeight = element.clientHeight;
+    this.fittedFont = font;
+    this.fittedWith = this.renderer;
 
     this.fit.fit();
     if (terminal.rows === this.toldRows && terminal.cols === this.toldCols) {
@@ -298,6 +393,46 @@ export class TerminalPaneComponent implements AfterViewInit, OnDestroy {
       cols: terminal.cols,
       surface: { width: element.clientWidth, height: element.clientHeight }
     });
+  }
+
+  /**
+   * Put the pane back together after the machine has been asleep.
+   *
+   * Sleep takes the GPU context, and nothing announces that it has been given
+   * back. The window becoming active again is the only cue there is, so that
+   * is when the renderer is asked for again and what is on screen is
+   * repainted - a terminal that has not been drawn for hours otherwise waits
+   * for the shell to say something, which on an idle tab could be all day.
+   */
+  resync(): void {
+    const terminal = this.terminal;
+    if (!terminal) {
+      return;
+    }
+    this.syncRenderer();
+    this.refit();
+    terminal.refresh(0, terminal.rows - 1);
+  }
+
+  /**
+   * Draw the whole thing again, because something is wrong with it.
+   *
+   * The escape hatch for a screen that has got into a state nothing else
+   * recovers: repaint, then make whatever is running redraw by changing the
+   * size and changing it straight back. A program only redraws when it is
+   * told the window moved, so telling it twice is the only way to ask.
+   */
+  async redraw(): Promise<void> {
+    const terminal = this.terminal;
+    if (!terminal) {
+      return;
+    }
+    this.syncRenderer();
+    this.fitNow(true);
+    terminal.refresh(0, terminal.rows - 1);
+    const { rows, cols } = terminal;
+    await this.shell.resize(this.tab.id, rows, Math.max(1, cols - 1));
+    await this.shell.resize(this.tab.id, rows, cols);
   }
 
   /** Put the cursor preferences on a terminal that already exists. */

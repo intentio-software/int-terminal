@@ -117,6 +117,36 @@ export class ShellService {
     return (await this.invoke<TabActivity[]>("tab_activity")) ?? [];
   }
 
+  /**
+   * What a tab is running, or null when it is sitting at a prompt.
+   *
+   * Asked fresh rather than read from the polled activity: this is what
+   * decides whether closing a tab throws work away, and a two-second-old
+   * answer is not good enough for that.
+   */
+  async foregroundCommand(id: string): Promise<string | null> {
+    try {
+      return (await this.invoke<string | null>("foreground_command", { id })) ?? null;
+    } catch {
+      // Not knowing is not a reason to refuse to close a tab.
+      return null;
+    }
+  }
+
+  /** Where tmux is, or null when it is not installed. */
+  async tmuxPath(): Promise<string | null> {
+    try {
+      return (await this.invoke<string | null>("tmux_available")) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Put a pasted image on disk and say where it landed. */
+  async saveClipboardImage(data: string, extension: string): Promise<string> {
+    return this.invoke<string>("save_clipboard_image", { data, extension });
+  }
+
   /** A short caption for a directory, e.g. STM for stm-front-end. */
   async label(cwd: string): Promise<string> {
     return this.invoke<string>("directory_label", { cwd });

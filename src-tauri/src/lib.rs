@@ -84,6 +84,76 @@ fn directory_label(cwd: String) -> String {
     tabs::label_for(&cwd)
 }
 
+/// What a tab is running, or nothing when it is sitting at a prompt.
+#[tauri::command]
+fn foreground_command(state: State<'_, AppState>, id: String) -> Option<String> {
+    pty::foreground_command(&state.sessions, &id)
+}
+
+/// Whether sessions can be kept running, which needs tmux on the machine.
+#[tauri::command]
+fn tmux_available() -> Option<String> {
+    settings::tmux_path()
+}
+
+/// Put an image from the clipboard on disk, and say where.
+///
+/// A terminal carries bytes, so an image pasted into one has to become a path
+/// before anything can be done with it - which is also exactly what a program
+/// running in the tab wants: Claude Code reads an image by being given
+/// somewhere to find it, the same as it does for a file dropped on the window.
+///
+/// Written beside the rest of this machine's state rather than into a system
+/// temporary directory, because the program reading it may do so minutes
+/// later and a temporary directory is not a promise anybody keeps. Old ones
+/// are cleared out here: a week is long enough to go back to a screenshot and
+/// short enough that the folder is not an archive nobody asked for.
+#[tauri::command]
+fn save_clipboard_image(data: String, extension: String) -> Result<String, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|err| format!("the clipboard image did not arrive whole: {err}"))?;
+    if bytes.is_empty() {
+        return Err("there was no image on the clipboard".into());
+    }
+
+    let home = std::env::var_os("HOME").ok_or("no home directory")?;
+    let dir = std::path::PathBuf::from(home).join(".intentio").join("clipboard");
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    sweep(&dir);
+
+    // Only the extensions an image actually arrives as, so a crafted type
+    // cannot name the file something else entirely.
+    let extension = match extension.trim().to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "jpg",
+        "gif" => "gif",
+        "webp" => "webp",
+        "tiff" | "tif" => "tiff",
+        _ => "png",
+    };
+    let path = dir.join(format!("paste-{}.{extension}", now_millis()));
+    std::fs::write(&path, bytes).map_err(|err| err.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// Throw away pasted images older than a week.
+fn sweep(dir: &std::path::Path) {
+    const A_WEEK: u64 = 7 * 24 * 60 * 60;
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|since| since.as_secs() > A_WEEK);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Write what the frontend knows about itself, for diagnosing a rendering
 /// problem that cannot be screenshotted from here.
 ///
@@ -183,6 +253,9 @@ pub fn run() {
             shell_cwd,
             tab_activity,
             directory_label,
+            foreground_command,
+            tmux_available,
+            save_clipboard_image,
             record_diagnostics,
             terminal_settings,
             set_terminal_settings,

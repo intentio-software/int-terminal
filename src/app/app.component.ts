@@ -16,13 +16,23 @@ import {
   ShortcutsDialogComponent
 } from "./components/shortcuts-dialog.component";
 import { HostPickerComponent } from "./components/host-picker.component";
+import { ConfirmCloseComponent, Running } from "./components/confirm-close.component";
 import { TerminalPaneComponent } from "./components/terminal-pane.component";
 import { ShellService } from "./services/shell.service";
 import { UpdaterService } from "./services/updater.service";
 import { CURSOR_STYLES, SavedSession, SshHost, TAB_COLOURS, TAB_EMOJI, Tab, TerminalSettings } from "./models/tab";
 import { quotePaths } from "./models/shell-quote";
+import { imageExtension, imageOnPaste, toBase64 } from "./models/clipboard";
 import { Extent, indexAt, move } from "./models/reorder";
 import { Activity, TabActivity } from "./models/tab";
+
+/** A question about closing something, and what is at stake. */
+interface Confirm {
+  title: string;
+  lead: string;
+  action: string;
+  running: Running[];
+}
 
 /** Size steps, so zoom lands on values that render crisply. */
 const SIZES = [10, 11, 12, 13, 14, 16, 18, 20, 24];
@@ -36,6 +46,7 @@ const SIZES = [10, 11, 12, 13, 14, 16, 18, 20, 24];
     AboutDialogComponent,
     ShortcutsDialogComponent,
     HostPickerComponent,
+    ConfirmCloseComponent,
     TerminalPaneComponent
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -67,6 +78,20 @@ export class AppComponent implements OnInit {
   readonly pickerOpen = signal(false);
   readonly aboutOpen = signal(false);
   readonly shortcutsOpen = signal(false);
+  /** Where tmux is, or null when it is not installed. */
+  readonly tmux = signal<string | null>(null);
+
+  /**
+   * A question waiting to be answered, and what to do if the answer is yes.
+   *
+   * One of these rather than a native dialog: a native one is a separate
+   * window the operating system puts wherever it likes, and the thing being
+   * asked about is a tab in this one.
+   */
+  readonly confirming = signal<Confirm | null>(null);
+  private confirmed: (() => void) | null = null;
+  /** Set once the window is genuinely going, so the guard stands aside. */
+  private leaving = false;
 
   /**
    * What the keyboard does.
@@ -92,7 +117,9 @@ export class AppComponent implements OnInit {
       shortcuts: [
         { keys: "⌘+ ⌘−", does: "Text size, for this tab alone" },
         { keys: "⌘K", does: "Connect to a host from your ssh config" },
-        { keys: "Drop a file", does: "Type its path at the prompt" }
+        { keys: "⌘⇧R", does: "Draw it again, if the screen has got confused" },
+        { keys: "Drop a file", does: "Type its path at the prompt" },
+        { keys: "⌘V", does: "An image on the clipboard is saved and its path typed" }
       ]
     },
     {
@@ -119,6 +146,7 @@ export class AppComponent implements OnInit {
       this.settings.set(await this.shell.settings());
       this.shells.set(await this.shell.shells());
       this.hosts.set(await this.shell.sshHosts());
+      this.tmux.set(await this.shell.tmuxPath());
     } catch {
       // Outside Tauri there are no preferences to read, and the app should
       // still come up.
@@ -133,7 +161,20 @@ export class AppComponent implements OnInit {
     }
     window.addEventListener("keydown", (event) => this.onKey(event));
     void this.acceptDroppedFiles();
+    this.acceptPastedImages();
+    void this.guardTheWindow();
     queueMicrotask(() => this.watchStrip());
+
+    // A machine that has been asleep comes back with a pane that has not been
+    // drawn for hours and, usually, a GPU context that was taken away while
+    // it slept. Neither of those announces itself. The window becoming active
+    // again is the only cue there is.
+    window.addEventListener("focus", () => this.resyncActive());
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        this.resyncActive();
+      }
+    });
 
     // Asked for rather than pushed. A tab changes state when a process starts
     // or stops, which the app cannot be told about without watching every
@@ -251,8 +292,35 @@ export class AppComponent implements OnInit {
     });
   }
 
+  /**
+   * Close a tab, asking first when that would end something.
+   *
+   * Only when there is something to end. A terminal that asks whether you
+   * meant it every time you close a shell at a prompt teaches you to dismiss
+   * the question without reading it, which is the same as never asking - so
+   * the question is tied to the kernel saying a program owns the tab's input,
+   * not to a tab being closed.
+   */
   async closeTab(id: string, event?: Event): Promise<void> {
     event?.stopPropagation();
+    const command = await this.shell.foregroundCommand(id);
+    if (command) {
+      const tab = this.tabs().find((one) => one.id === id);
+      this.ask(
+        {
+          title: `${command} is still running`,
+          lead: "Closing this tab ends it. Whatever it has not finished or written down goes with it.",
+          action: "Close the tab",
+          running: [{ command, caption: tab ? this.caption(tab) : "this tab" }]
+        },
+        () => void this.endTab(id)
+      );
+      return;
+    }
+    await this.endTab(id);
+  }
+
+  private async endTab(id: string): Promise<void> {
     await this.shell.close(id);
     const remaining = this.tabs().filter((tab) => tab.id !== id);
     this.tabs.set(remaining);
@@ -266,9 +334,148 @@ export class AppComponent implements OnInit {
     void this.persist();
   }
 
+  /** Put a question in front of somebody, and remember the answer's job. */
+  private ask(question: Confirm, then: () => void): void {
+    this.confirmed = then;
+    this.confirming.set(question);
+  }
+
+  answerConfirm(yes: boolean): void {
+    const then = this.confirmed;
+    this.confirmed = null;
+    this.confirming.set(null);
+    if (yes) {
+      then?.();
+    }
+  }
+
+  /** Every tab with a program on it, for the question asked when quitting. */
+  private async runningTabs(): Promise<Running[]> {
+    const found = await Promise.all(
+      this.tabs().map(async (tab) => {
+        const command = await this.shell.foregroundCommand(tab.id);
+        return command ? { command, caption: this.caption(tab) } : null;
+      })
+    );
+    return found.filter((one): one is Running => one !== null);
+  }
+
+  /**
+   * Quitting with work in progress asks the same question the tabs do.
+   *
+   * Closing the window ends every shell at once, which is the expensive
+   * version of the mistake a single tab can make. The close is held off
+   * rather than allowed and undone: there is no undoing it.
+   *
+   * It also means the layout is written out before the window goes, rather
+   * than in a beforeunload handler racing a process that is already ending.
+   */
+  private async guardTheWindow(): Promise<void> {
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const window = getCurrentWindow();
+      await window.onCloseRequested(async (event) => {
+        if (this.leaving) {
+          return;
+        }
+        // Before anything is awaited. By the time an answer comes back the
+        // window has already gone, and a prevented close cannot be unprevented.
+        event.preventDefault();
+        const running = await this.runningTabs();
+        if (!running.length) {
+          await this.leave();
+          return;
+        }
+        const what = running.length === 1 ? "A tab is" : `${running.length} tabs are`;
+        this.ask(
+          {
+            title: `${what} still running something`,
+            lead: "Quitting ends every shell. Whatever these have not finished goes with them.",
+            action: "Quit anyway",
+            running
+          },
+          () => void this.leave()
+        );
+      });
+    } catch {
+      // Outside Tauri there is no window to guard.
+    }
+  }
+
+  private async leave(): Promise<void> {
+    this.leaving = true;
+    try {
+      await this.persist();
+    } catch {
+      // A layout that could not be written is not a reason to refuse to quit.
+    }
+    // close(), not destroy(): this goes back through the same request, and
+    // the flag above lets it past. Everything else that wants to know the
+    // window is going - the one that remembers where it was - gets to hear
+    // about it the ordinary way.
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().close();
+  }
+
+  /**
+   * Pasting an image types the path it was saved to.
+   *
+   * A terminal carries bytes and has no idea what a picture is, so this is
+   * what pasting one into a shell can mean - and it is exactly what a program
+   * running in the tab wants: an agent reads an image by being given
+   * somewhere to find it, the same as it does for a file dropped on the
+   * window.
+   *
+   * On the document in the capture phase, because the focused thing is
+   * xterm's own textarea and it would otherwise have handled the paste first.
+   * Only images, and only when the clipboard holds no text: a copy from a
+   * page leaves both, and somebody pasting into a shell means the text.
+   */
+  private acceptPastedImages(): void {
+    document.addEventListener("paste", (event) => void this.onPaste(event), true);
+  }
+
+  private async onPaste(event: ClipboardEvent): Promise<void> {
+    // The app's own fields keep their paste. xterm's hidden textarea is the
+    // one this is for, and it is the only one that wants a path typed into a
+    // shell rather than text put in a box.
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("input, textarea") && !target.closest(".xterm")) {
+      return;
+    }
+    const image = imageOnPaste(event.clipboardData);
+    if (!image) {
+      return;
+    }
+    event.preventDefault();
+    const id = this.active();
+    try {
+      const bytes = new Uint8Array(await image.arrayBuffer());
+      const path = await this.shell.saveClipboardImage(
+        toBase64(bytes),
+        imageExtension(image.type)
+      );
+      // Typed, not run, exactly as a dropped file is: pasting a picture is a
+      // statement about what you are about to do.
+      await this.shell.write(id, `${quotePaths([path])} `);
+    } catch {
+      // Nothing useful to say at a prompt, and a shell is not the place to
+      // say it. The paste simply does nothing, as it did before.
+    }
+    this.panes?.find((pane) => pane.tab.id === id)?.focus();
+  }
+
+  /** Repaint the pane in front, after a sleep or on demand. */
+  private resyncActive(): void {
+    this.panes?.find((pane) => pane.tab.id === this.active())?.resync();
+  }
+
   /** The shell ended by itself, so the tab goes with it. */
   onExited(id: string): void {
-    void this.closeTab(id);
+    // Straight to the close, with no question: whatever was running in this
+    // tab is what ended, and asking whether to end it is a question about
+    // something that has already happened.
+    void this.endTab(id);
   }
 
   /**
@@ -601,6 +808,15 @@ export class AppComponent implements OnInit {
   // ------------------------------------------------------------------- keys
 
   private onKey(event: KeyboardEvent): void {
+    // A question is a question: nothing else happens until it is answered,
+    // and Escape is the same as saying no.
+    if (this.confirming()) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        this.answerConfirm(false);
+      }
+      return;
+    }
     // Escape closes whatever is open, before any of the shortcuts.
     if (
       event.key === "Escape" &&
@@ -642,6 +858,12 @@ export class AppComponent implements OnInit {
     } else if (event.key === "k") {
       event.preventDefault();
       this.pickerOpen.set(true);
+    } else if (event.key.toLowerCase() === "r" && event.shiftKey) {
+      // The escape hatch for a screen that has got into a state nothing else
+      // recovers from. Shift, because plain Cmd+R in a webview means reload
+      // and reloading a terminal throws away every shell in it.
+      event.preventDefault();
+      void this.panes?.find((pane) => pane.tab.id === this.active())?.redraw();
     } else if (/^[1-9]$/.test(event.key)) {
       // Cmd+9 is the last tab, as it is everywhere else on macOS.
       event.preventDefault();

@@ -371,6 +371,64 @@ pub fn activity(sessions: &Sessions) -> Vec<TabActivity> {
         .collect()
 }
 
+/// What a tab is running, if it is running anything.
+///
+/// The name of whatever owns the terminal's input, or None when that is the
+/// shell itself and the tab is sitting at a prompt. Asked of the kernel for
+/// the same reason the activity is: it is right about any program, rather
+/// than about the ones somebody thought to list.
+///
+/// Used when a tab is asked to close. Ending a shell at a prompt costs
+/// nothing; ending one with an agent, a migration or an ssh session on it
+/// costs whatever that was doing, and the difference is worth a question.
+pub fn foreground_command(sessions: &Sessions, id: &str) -> Option<String> {
+    let open = sessions.open.lock().expect("sessions");
+    let session = open.get(id)?;
+    if foreground_is_the_shell(session)? {
+        return None;
+    }
+    let leader = session.master.process_group_leader()?;
+    command_name(leader).map(|name| short_name(&name))
+}
+
+/// The last part of a command's path, without a login shell's leading dash.
+///
+/// `ps` reports a login shell as `-fish` and a program by whatever path it was
+/// started with. Neither is what somebody wants to read in a dialog asking
+/// whether to close a tab.
+pub fn short_name(command: &str) -> String {
+    let trimmed = command.trim().trim_start_matches('-');
+    trimmed
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+#[cfg(target_os = "macos")]
+fn command_name(pid: i32) -> Option<String> {
+    // Once, when a tab is closed. A process name is not worth a dependency.
+    let out = std::process::Command::new("ps")
+        .args(["-o", "comm=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(target_os = "linux")]
+fn command_name(pid: i32) -> Option<String> {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let name = name.trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn command_name(_pid: i32) -> Option<String> {
+    None
+}
+
 /// Whether the shell itself owns the terminal's input.
 #[cfg(unix)]
 fn foreground_is_the_shell(session: &Session) -> Option<bool> {
@@ -455,4 +513,31 @@ fn cwd_of(pid: u32) -> Option<String> {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn cwd_of(_pid: u32) -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_shell_is_named_without_its_dash() {
+        // ps reports a login shell this way, and "-fish" in a dialog asking
+        // whether to close a tab reads like a flag, not a program.
+        assert_eq!(short_name("-fish"), "fish");
+        assert_eq!(short_name("-/bin/zsh"), "zsh");
+    }
+
+    #[test]
+    fn a_program_is_named_without_its_path() {
+        assert_eq!(short_name("/opt/homebrew/bin/claude"), "claude");
+        assert_eq!(short_name("claude"), "claude");
+        assert_eq!(short_name("  cargo  "), "cargo");
+    }
+
+    #[test]
+    fn a_name_that_is_all_path_is_left_as_it_is() {
+        // Better a strange answer than an empty one: the dialog says what it
+        // found, and "" would read as a tab running nothing.
+        assert_eq!(short_name("/"), "/");
+    }
 }

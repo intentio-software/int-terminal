@@ -197,14 +197,26 @@
           <input
             type="checkbox"
             [checked]="prefs.persistSessions"
+            [disabled]="!tmux()"
             (change)="changeSettings({ persistSessions: $any($event.target).checked })"
           />
           <span>Keep sessions running when I quit</span>
         </label>
         <span class="hint">
-          Hosts each tab in tmux, so what you were running survives closing the app and you can
-          reattach from any terminal. Needs tmux installed, and puts its key bindings between you
-          and your shell. New tabs only.
+          Hosts each tab in tmux, so what you were running survives closing the app and comes back
+          where you left it next time. Puts tmux's key bindings between you and your shell. New
+          tabs only.
+        </span>
+        <!-- Said plainly rather than left as a condition in the sentence
+             above: a setting that needs something installed should say
+             whether it is, not leave somebody to find out by turning it on
+             and watching nothing happen. -->
+        <span class="hint" [class.missing]="!tmux()">
+          @if (tmux(); as path) {
+            tmux is installed, at {{ path }}.
+          } @else {
+            tmux is not installed, so this cannot be switched on. brew install tmux.
+          }
         </span>
       </div>
 
@@ -258,6 +270,17 @@
       (chosen)="connect($event)"
       (cancelled)="pickerOpen.set(false)"
     ></app-host-picker>
+  }
+
+  @if (confirming(); as question) {
+    <app-confirm-close
+      [title]="question.title"
+      [lead]="question.lead"
+      [action]="question.action"
+      [running]="question.running"
+      (confirmed)="answerConfirm(true)"
+      (cancelled)="answerConfirm(false)"
+    ></app-confirm-close>
   }
 
   <main class="panes">
