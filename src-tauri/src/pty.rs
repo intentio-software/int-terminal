@@ -370,8 +370,22 @@ pub fn foreground_command(sessions: &Sessions, id: &str) -> Option<String> {
     if foreground_is_the_shell(session)? {
         return None;
     }
-    let leader = session.master.process_group_leader()?;
+    let leader = process_group_leader(session)?;
     command_name(leader).map(|name| short_name(&name))
+}
+
+#[cfg(unix)]
+fn process_group_leader(session: &Session) -> Option<i32> {
+    session.master.process_group_leader()
+}
+
+/// Windows has no process group to ask about. ConPTY does not carry one, and
+/// `portable-pty` offers `process_group_leader` on Unix only, so calling it
+/// unconditionally does not compile there. Nothing to report means a tab
+/// closes without a question, which is what it did before any of this.
+#[cfg(not(unix))]
+fn process_group_leader(_session: &Session) -> Option<i32> {
+    None
 }
 
 /// The last part of a command's path, without a login shell's leading dash.

@@ -63,6 +63,14 @@ jobs:
       - name: Test
         run: npm run test:web
 
+      # The Rust too, on every platform in the matrix. A call that exists only
+      # on Unix used to compile here and fail inside the bundle step six
+      # minutes later, on the Windows runner, after a release had already been
+      # drafted. `cargo test` on a warm cache is seconds; finding it at bundle
+      # time costs a broken release.
+      - name: Test the Rust
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
       # Both secrets are validated before anything is compiled. A malformed one
       # otherwise surfaces only at the signing step, after a multi-minute build.
       - name: Verify signing key is usable
