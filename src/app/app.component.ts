@@ -78,8 +78,6 @@ export class AppComponent implements OnInit {
   readonly pickerOpen = signal(false);
   readonly aboutOpen = signal(false);
   readonly shortcutsOpen = signal(false);
-  /** Where tmux is, or null when it is not installed. */
-  readonly tmux = signal<string | null>(null);
 
   /**
    * A question waiting to be answered, and what to do if the answer is yes.
@@ -146,7 +144,6 @@ export class AppComponent implements OnInit {
       this.settings.set(await this.shell.settings());
       this.shells.set(await this.shell.shells());
       this.hosts.set(await this.shell.sshHosts());
-      this.tmux.set(await this.shell.tmuxPath());
     } catch {
       // Outside Tauri there are no preferences to read, and the app should
       // still come up.

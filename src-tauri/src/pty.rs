@@ -178,41 +178,24 @@ fn home() -> String {
 /// What a tab actually runs, and the shell behind it.
 ///
 /// One function rather than one per caller, because a test that builds its own
-/// command is a test of something other than the app. This exact mistake cost
-/// a probe that reported persistence was broken when it had simply never been
-/// switched on for the shell the probe started.
-pub fn build_command(id: &str, cwd: Option<String>) -> (CommandBuilder, String) {
+/// command is a test of something other than the app.
+///
+/// A tab is the shell and nothing else. Hosting it in a multiplexer would let
+/// the work outlive the app, but it also puts that multiplexer's key bindings,
+/// its idea of a window and its own terminfo between somebody and their shell
+/// every single day, to buy back a session they lose only when they quit. What
+/// a tab was called, where it was working and what colour it is all come back
+/// on the next launch, which is the part that is actually missed.
+pub fn build_command(cwd: Option<String>) -> (CommandBuilder, String) {
     let shell = default_shell();
-    let persist = crate::settings::read().persist_sessions;
-    let tmux = persist.then(crate::settings::tmux_path).flatten();
     let start_in = cwd
         .filter(|path| std::path::Path::new(path).is_dir())
         .unwrap_or_else(home);
 
-    let mut command = match &tmux {
-        // Named after the tab, so reopening the app finds the same session.
-        // -A attaches if it exists and creates it if it does not, which is the
-        // "resume or start" we want without having to ask which case this is.
-        Some(tmux) => {
-            let mut command = CommandBuilder::new(tmux);
-            command.arg("-u"); // the shell talks UTF-8; so should tmux
-            command.arg("new-session");
-            command.arg("-A");
-            command.arg("-s");
-            command.arg(format!("int-{id}"));
-            command.arg("-c");
-            command.arg(&start_in);
-            command
-        }
-        None => {
-            let mut command = CommandBuilder::new(&shell);
-            // A login shell, so profiles run and the environment matches what
-            // somebody gets opening a terminal anywhere else. zsh, bash and
-            // fish all take -l.
-            command.arg("-l");
-            command
-        }
-    };
+    let mut command = CommandBuilder::new(&shell);
+    // A login shell, so profiles run and the environment matches what somebody
+    // gets opening a terminal anywhere else. zsh, bash and fish all take -l.
+    command.arg("-l");
     command.cwd(&start_in);
 
     for name in inherited_session_markers() {
@@ -239,7 +222,7 @@ pub fn spawn<R: Runtime>(
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(|err| format!("could not open a pty: {err}"))?;
 
-    let (command, start_in) = build_command(&id, cwd.clone());
+    let (command, start_in) = build_command(cwd.clone());
     let shell = default_shell();
 
 
@@ -306,7 +289,7 @@ pub fn spawn_for_test(sessions: Arc<Sessions>, id: String) {
     let pair = system
         .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
         .expect("pty");
-    let (command, _) = build_command(&id, None);
+    let (command, _) = build_command(None);
     let child = pair.slave.spawn_command(command).expect("shell");
     drop(pair.slave);
 

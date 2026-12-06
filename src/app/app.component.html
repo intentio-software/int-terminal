@@ -192,34 +192,6 @@
         <span class="hint">New tabs only. The ones already open keep their shell.</span>
       </div>
 
-      <div class="group">
-        <label class="check">
-          <input
-            type="checkbox"
-            [checked]="prefs.persistSessions"
-            [disabled]="!tmux()"
-            (change)="changeSettings({ persistSessions: $any($event.target).checked })"
-          />
-          <span>Keep sessions running when I quit</span>
-        </label>
-        <span class="hint">
-          Hosts each tab in tmux, so what you were running survives closing the app and comes back
-          where you left it next time. Puts tmux's key bindings between you and your shell. New
-          tabs only.
-        </span>
-        <!-- Said plainly rather than left as a condition in the sentence
-             above: a setting that needs something installed should say
-             whether it is, not leave somebody to find out by turning it on
-             and watching nothing happen. -->
-        <span class="hint" [class.missing]="!tmux()">
-          @if (tmux(); as path) {
-            tmux is installed, at {{ path }}.
-          } @else {
-            tmux is not installed, so this cannot be switched on. brew install tmux.
-          }
-        </span>
-      </div>
-
       <button type="button" class="about-link" (click)="aboutOpen.set(true); settingsOpen.set(false)">
         About Intentio Terminal
       </button>

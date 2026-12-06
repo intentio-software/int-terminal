@@ -133,15 +133,6 @@ export class ShellService {
     }
   }
 
-  /** Where tmux is, or null when it is not installed. */
-  async tmuxPath(): Promise<string | null> {
-    try {
-      return (await this.invoke<string | null>("tmux_available")) ?? null;
-    } catch {
-      return null;
-    }
-  }
-
   /** Put a pasted image on disk and say where it landed. */
   async saveClipboardImage(data: string, extension: string): Promise<string> {
     return this.invoke<string>("save_clipboard_image", { data, extension });

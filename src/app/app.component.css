@@ -531,9 +531,3 @@
 .notice-x:hover {
   background: rgba(255, 255, 255, 0.05);
 }
-
-/* A preference that cannot be switched on says why, in the colour the rest of
-   the app uses for "this is not available". */
-.settings .hint.missing {
-  color: #e0a44a;
-}

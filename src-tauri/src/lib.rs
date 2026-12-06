@@ -90,12 +90,6 @@ fn foreground_command(state: State<'_, AppState>, id: String) -> Option<String> 
     pty::foreground_command(&state.sessions, &id)
 }
 
-/// Whether sessions can be kept running, which needs tmux on the machine.
-#[tauri::command]
-fn tmux_available() -> Option<String> {
-    settings::tmux_path()
-}
-
 /// Put an image from the clipboard on disk, and say where.
 ///
 /// A terminal carries bytes, so an image pasted into one has to become a path
@@ -254,7 +248,6 @@ pub fn run() {
             tab_activity,
             directory_label,
             foreground_command,
-            tmux_available,
             save_clipboard_image,
             record_diagnostics,
             terminal_settings,
