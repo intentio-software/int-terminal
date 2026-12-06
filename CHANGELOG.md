@@ -1,3 +1,10 @@
+## [1.7.1](https://github.com/intentio-software/int-terminal/compare/v1.7.0...v1.7.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* the close question compiles on Windows, and CI finds out in seconds ([f3971fd](https://github.com/intentio-software/int-terminal/commit/f3971fd12b429c6752b014fa2ef2b9f0fc066acb))
+
 # [1.7.0](https://github.com/intentio-software/int-terminal/compare/v1.6.1...v1.7.0) (2026-12-06)
 
 
