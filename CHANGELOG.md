@@ -1,3 +1,15 @@
+# [1.7.0](https://github.com/intentio-software/int-terminal/compare/v1.6.1...v1.7.0) (2026-12-06)
+
+
+### Bug Fixes
+
+* stop the renderers fighting over how wide a character is, and ask before closing work ([0475eec](https://github.com/intentio-software/int-terminal/commit/0475eec041f9eaa3e24e333699fe861b9f7ce964))
+
+
+### Features
+
+* a tab is the shell, nothing in between ([dac45da](https://github.com/intentio-software/int-terminal/commit/dac45daeae7757b42b2f1f17b93db6ca47f88a71))
+
 ## [1.6.1](https://github.com/intentio-software/int-terminal/compare/v1.6.0...v1.6.1) (2026-11-11)
 
 
