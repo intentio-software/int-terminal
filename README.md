@@ -3,7 +3,7 @@
 A terminal that remembers what you were doing.
 
 - Tabs that come back after a restart, in the directory they were left in
-- Captions from the work: `stm-front-end` shows as **STM**
+- Captions from the work: `acm-front-end` shows as **ACM**
 - Rename, colour and mark a tab, so a strip of eight is readable at a glance
 - Text size per tab, because a log tail and a pairing session want different ones
 

@@ -66,9 +66,10 @@ pub fn write(session: &Session) -> std::io::Result<()> {
 
 /// A short name for a directory, for a tab nobody has renamed.
 ///
-/// Client repositories are named `<dsg>-front-end`, `<dsg>-back-end` and so on,
-/// so the designator is the part worth showing: a strip reading STM, STM, M4C
-/// says more at a glance than three truncated repository names.
+/// A repository named `<xyz>-front-end`, `<xyz>-back-end` and so on carries its
+/// designator in the first three characters, and that is the part worth
+/// showing: a strip reading ACM, ACM, B2B says more at a glance than three
+/// truncated repository names.
 pub fn label_for(cwd: &str) -> String {
     let name = std::path::Path::new(cwd)
         .file_name()
@@ -83,7 +84,7 @@ pub fn label_for(cwd: &str) -> String {
     match name.split_once('-') {
         // Only a plausible designator: three characters starting with a letter,
         // not the first word of a name like "full-stack-fastapi-template".
-        // Digits count, because several real ones have them - M4C, for one.
+        // Digits count: a designator may have one.
         Some((prefix, rest))
             if prefix.len() == 3
                 && prefix.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -102,8 +103,8 @@ mod tests {
 
     #[test]
     fn a_client_repository_shows_its_designator() {
-        assert_eq!(label_for("/Users/max/work/int_github/stm-front-end"), "STM");
-        assert_eq!(label_for("/Users/max/work/int_github/m4c-back-end"), "M4C");
+        assert_eq!(label_for("/Users/max/work/repos/acm-front-end"), "ACM");
+        assert_eq!(label_for("/Users/max/work/repos/b2b-back-end"), "B2B");
     }
 
     #[test]

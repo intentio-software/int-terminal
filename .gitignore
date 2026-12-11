@@ -4,3 +4,12 @@ target
 .DS_Store
 out-tsc
 src-tauri/gen/schemas
+
+# Never commit knowledge vault content. A vault was committed here by accident
+# once; these are the folder names it arrives under.
+/Intentio/
+/kwikCHAT/
+.obsidian/
+
+# Angular build cache. Compiled output, and it churns on every build.
+.angular/
